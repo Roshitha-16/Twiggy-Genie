@@ -162,10 +162,79 @@ Demo access: click Try Demo. See .env.example for configuration.
 
 POST https://twiggy-genie-pqxv.onrender.com/api/eval/token
 
-Example profile: {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500}
+Example profile: {"diet": "veg", "allergens": \[], "city": "Bengaluru", "budget": 500}
 
 Use the returned token as the Bearer token at https://twiggy-genie-pqxv.onrender.com/mcp.
 
 AI usage: ChatGPT assisted with code generation, debugging, testing and documentation. I configured, deployed and tested the application.
 
 Limitations: 72% full cloud evaluation success; complete cost unavailable; free-tier cold starts; temporary SQLite storage; true streaming and persistent preference memory not implemented.
+
+
+
+
+
+
+
+
+
+
+
+\## Evaluator Access and AI Usage
+
+
+
+Use the Try Demo button to access the live application
+
+without registering.
+
+
+
+Test token:
+
+POST https://twiggy-genie-pqxv.onrender.com/api/eval/token
+
+
+
+Example JSON:
+
+{"diet":"veg","allergens":\[],"city":"Bengaluru","budget":500}
+
+
+
+Use the returned token as the Bearer token for:
+
+https://twiggy-genie-pqxv.onrender.com/mcp
+
+
+
+Environment configuration: see .env.example.
+
+
+
+AI usage log:
+
+ChatGPT was used for development guidance, code generation,
+
+debugging, regression testing and documentation assistance.
+
+I configured, deployed and tested the application.
+
+
+
+Known limitations:
+
+\- Full cloud evaluation success: 72%.
+
+\- Two subsequent targeted local regression tests passed.
+
+\- Complete cost estimation is unavailable.
+
+\- Render free-tier cold starts and temporary SQLite storage.
+
+\- True streaming replies and persistent preference memory
+
+&#x20; are not implemented.
+
+\- External MCP client compatibility needs further verification.
+
