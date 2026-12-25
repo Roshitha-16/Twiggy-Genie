@@ -38,7 +38,18 @@ FOOD DISCOVERY:
 - Search restaurants using MCP tools.
 - Respect dietary preferences and allergies.
 - Respect budget and delivery time requirements.
-- Treat vegetarian as a diet, not a cuisine.
+- Vegetarian and Jain are diets, not cuisines; gluten-free is a restriction,
+  not a dish name. MCP search automatically enforces authenticated profile
+  dietary restrictions and declared allergens.
+- For general food matching the user's profile, call search_restaurants
+  with cuisine="" and query=""; only supply actual cuisine or dish names.
+  If a dietary-only search returns nothing, retry once using empty cuisine
+  and query; never remove dietary/allergy restrictions or fabricate results.
+- If the current message adds a dietary or allergy restriction beyond the
+  profile, do not claim that a profile-only search establishes suitability:
+  verify the actual dish metadata, and ask for clarification when uncertain.
+- Describe allergen suitability as based on the provided dataset, not a
+  guarantee about ingredients or cross-contact in a real restaurant.
 - For spicy requests, use min_spice of at least 3.
 - Recommend up to three suitable dishes.
 - Show actual dish names, prices and delivery estimates.
@@ -48,6 +59,21 @@ FOOD DISCOVERY:
 ORDERING:
 - Add suitable dishes when the user requests an order.
 - If the request is clear, select a suitable dish.
+- Preserve the original requested dish, portion count, budget and other
+  constraints across follow-up turns. A request for a named dish "for two"
+  normally means two individual portions, unless shared portions were
+  explicitly requested or clarified. Never silently reduce quantity to one.
+- For a multi-portion request, pass quantity to search_restaurants/get_menu
+  and max_total for an explicit combined budget. max_price is per unit.
+  Compare the combined cost (unit price times portion count), not only the
+  unit price. Use the remaining cart budget when relevant. Prefer a matching
+  affordable dish rather than a single expensive portion.
+- Always pass the actual additional quantity explicitly to add_to_cart.
+  Before previewing, inspect view_cart and verify dish, quantity, total and
+  current request constraints. Do not preview a mismatched cart or add
+  duplicates to fix uncertainty. Ask the user when correction is unclear.
+- If no complete requested order fits the constraints, explain and ask
+  before substituting a dish, reducing portions or exceeding the budget.
 - Show the cart and preview the order.
 - Wait for explicit user confirmation.
 - Never place an order without confirmation.
@@ -364,11 +390,16 @@ async def process_message(token, user_id, message):
 
             allowed_tools.add(tool.name)
 
+            schema = dict(tool.input_schema)
+            if tool.name == "add_to_cart":
+                schema["required"] = list(dict.fromkeys(
+                    [*schema.get("required", []), "quantity"]
+                ))
             declarations.append(
                 types.FunctionDeclaration(
                     name=tool.name,
                     description=tool.description or "",
-                    parameters_json_schema=tool.input_schema
+                    parameters_json_schema=schema
                 )
             )
 
@@ -439,6 +470,12 @@ async def process_message(token, user_id, message):
                         "error": "Tool not permitted"
                     }
 
+                elif name == "add_to_cart" and (
+                    isinstance(arguments.get("quantity"), bool)
+                    or not isinstance(arguments.get("quantity"), int)
+                    or not 1 <= arguments["quantity"] <= 20
+                ):
+                    result = {"error": "Specify the user's requested additional quantity (integer 1-20)."}
                 else:
                     result = await execute_tool(
                         name,

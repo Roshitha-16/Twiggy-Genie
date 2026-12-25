@@ -1,5 +1,4 @@
 
-from mcp.server.auth.settings import AuthSettings
 from contextlib import contextmanager
 
 from mcp.server.mcpserver import MCPServer
@@ -79,9 +78,21 @@ async def search_restaurants(
     max_price: float | None = None,
     min_spice: int = 0,
     max_eta: int | None = None,
-    query: str = ""
+    query: str = "",
+    quantity: int = 1,
+    max_total: float | None = None
 ) -> dict:
-    """Search restaurants matching user preferences."""
+    """Search open restaurants in the authenticated user's city.
+
+    Profile dietary restrictions and declared allergens are always enforced.
+    cuisine is a real cuisine (e.g. Chinese), query is a dish name (e.g. biryani).
+    For general food matching the profile, leave cuisine and query empty.
+    Do not put Jain, vegetarian or gluten-free into a cuisine or dish name.
+    quantity is the number of portions requested; use the actual requested
+    quantity, including for group orders. max_price is a per-unit price cap.
+    max_total is the combined price cap for these portions, not the unit price.
+    Both are optional; the profile budget also limits the combined price.
+    """
 
     with user_session() as (user, db):
 
@@ -92,7 +103,9 @@ async def search_restaurants(
             max_price=max_price,
             min_spice=min_spice,
             max_eta=max_eta,
-            query=query
+            query=query,
+            quantity=quantity,
+            max_total=max_total
         )
 
         return {
@@ -107,9 +120,16 @@ async def get_menu(
     max_price: float | None = None,
     min_spice: int = 0,
     max_eta: int | None = None,
-    query: str = ""
+    query: str = "",
+    quantity: int = 1,
+    max_total: float | None = None
 ) -> dict:
-    """Get suitable dishes from a restaurant."""
+    """Get dishes that satisfy the authenticated profile at one restaurant.
+
+    Leave query empty to browse suitable dishes. query means dish name, not diet.
+    quantity is requested portions (1-20). max_price is a per-unit ceiling;
+    max_total is the combined ceiling for all requested portions.
+    """
 
     with user_session() as (user, db):
 
@@ -119,7 +139,9 @@ async def get_menu(
             max_price=max_price,
             min_spice=min_spice,
             max_eta=max_eta,
-            query=query
+            query=query,
+            quantity=quantity,
+            max_total=max_total
         )
 
         return {
@@ -134,7 +156,12 @@ async def add_to_cart(
     dish_id: str,
     quantity: int = 1
 ) -> dict:
-    """Add a suitable dish to the user's cart."""
+    """Add the specified number of additional units of a suitable dish.
+
+    Explicitly supply quantity from the user's request (including previous
+    turns). This is an increment, not a replacement of existing quantities.
+    Check unit price times quantity and the current cart budget before adding.
+    """
 
     with user_session() as (user, db):
 

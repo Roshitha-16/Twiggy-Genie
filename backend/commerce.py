@@ -1,4 +1,5 @@
 
+import re
 from math import radians, sin, cos, sqrt, asin
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -85,6 +86,44 @@ def allergens_allowed(dish, user_allergens):
     return not bool(dish_allergens & restricted)
 
 
+def normalized_search_text(value, user):
+    """Drop only redundant qualifiers that the authenticated profile enforces.
+
+    A dietary/allergen qualifier not enforced by the profile is left intact.
+    It must not be silently broadened into an unrestricted food search.
+    """
+    value = (value or "").strip()
+    patterns = []
+    if user.diet == "jain":
+        patterns.append(r"\bjain(?:[- ]friendly)?\b")
+    if user.diet in {"veg", "jain"}:
+        patterns.append(r"\b(?:vegetarian|veg)\b")
+    if "gluten" in {normalize_allergen(a) for a in (user.allergens or [])}:
+        patterns.append(r"\bgluten[- ]free\b")
+    for pattern in patterns:
+        value = re.sub(pattern, " ", value, flags=re.I)
+    value = " ".join(value.strip(" ,;:-").split())
+    # "food" and "options" are generic fillers, not actual dish names.
+    if re.fullmatch(r"(?:(?:and|food|foods|dish|dishes|meal|meals|options|friendly|only|please)[ ,;:-]*)+", value, re.I):
+        return ""
+    value = re.sub(r"^(?:and\s+|food\s+|options\s+)+", "", value, flags=re.I)
+    value = re.sub(r"(?:\s+and|\s+food|\s+options|\s+only)+$", "", value, flags=re.I)
+    return value.strip(" ,;:-")
+
+
+def quantity_price_cap(user, max_price, quantity, max_total):
+    """max_price is per unit; max_total covers all requested units."""
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or not 1 <= quantity <= 20:
+        raise HTTPException(400, "Quantity must be an integer from 1 to 20")
+    if max_total is not None and max_total <= 0:
+        raise HTTPException(400, "max_total must be positive")
+    if max_price is not None and max_price <= 0:
+        raise HTTPException(400, "max_price must be positive")
+    total_budget = min(user.budget, max_total) if max_total is not None else user.budget
+    cap = total_budget / quantity
+    return min(cap, max_price) if max_price is not None else cap
+
+
 def distance_km(lat1, lon1, lat2, lon2):
 
     lat1, lon1, lat2, lon2 = map(
@@ -131,7 +170,9 @@ def get_menu(
     max_price=None,
     min_spice=0,
     max_eta=None,
-    query=""
+    query="",
+    quantity=1,
+    max_total=None
 ):
 
     restaurant = RESTAURANT_MAP.get(
@@ -153,11 +194,8 @@ def get_menu(
     if not restaurant["is_open"]:
         return []
 
-    budget = (
-        min(max_price, user.budget)
-        if max_price is not None
-        else user.budget
-    )
+    budget = quantity_price_cap(user, max_price, quantity, max_total)
+    query = normalized_search_text(query, user)
 
     results = []
 
@@ -190,10 +228,11 @@ def get_menu(
         if max_eta is not None and eta > max_eta:
             continue
 
-        results.append({
-            **dish,
-            "estimated_delivery_minutes": eta
-        })
+        entry = {**dish, "estimated_delivery_minutes": eta}
+        if quantity > 1:
+            entry["requested_quantity"] = quantity
+            entry["estimated_item_total"] = round(dish["price"] * quantity, 2)
+        results.append(entry)
 
     return sorted(
         results,
@@ -208,11 +247,15 @@ def search_restaurants(
     max_price=None,
     min_spice=0,
     max_eta=None,
-    query=""
+    query="",
+    quantity=1,
+    max_total=None
 ):
 
+    # Validate once even if no restaurant matches.
+    quantity_price_cap(user, max_price, quantity, max_total)
+    cuisine = normalized_search_text(cuisine, user)
     results = []
-
     for restaurant in restaurants:
 
         if restaurant["city"] != user.city:
@@ -233,7 +276,9 @@ def search_restaurants(
             max_price=max_price,
             min_spice=min_spice,
             max_eta=max_eta,
-            query=query
+            query=query,
+            quantity=quantity,
+            max_total=max_total
         )
 
         if not menu:
@@ -275,6 +320,8 @@ def restaurant_search_api(
     min_spice: int = Query(0, ge=0, le=5),
     max_eta: int | None = Query(None, gt=0),
     query: str = "",
+    quantity: int = Query(1, ge=1, le=20),
+    max_total: float | None = Query(None, gt=0),
     user: User = Depends(get_current_user)
 ):
 
@@ -285,7 +332,9 @@ def restaurant_search_api(
         max_price=max_price,
         min_spice=min_spice,
         max_eta=max_eta,
-        query=query
+        query=query,
+        quantity=quantity,
+        max_total=max_total
     )
 
     return {
@@ -301,6 +350,8 @@ def restaurant_menu_api(
     min_spice: int = Query(0, ge=0, le=5),
     max_eta: int | None = Query(None, gt=0),
     query: str = "",
+    quantity: int = Query(1, ge=1, le=20),
+    max_total: float | None = Query(None, gt=0),
     user: User = Depends(get_current_user)
 ):
 
@@ -310,7 +361,9 @@ def restaurant_menu_api(
         max_price=max_price,
         min_spice=min_spice,
         max_eta=max_eta,
-        query=query
+        query=query,
+        quantity=quantity,
+        max_total=max_total
     )
 
     return {
