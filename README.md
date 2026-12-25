@@ -106,3 +106,51 @@ The free backend may sleep and lose local database state.
 
 Vappangi Roshitha
 
+
+
+\## Evaluation Results - 25 December 2026
+
+
+
+| Metric | Baseline | Cloud Follow-up |
+
+|---|---:|---:|
+
+| Cases evaluated | 25 | 25 |
+
+| Successful cases | 11 | 18 |
+
+| Task success rate | 44% | 72% |
+
+| Constraint violations observed | 0 | 0 |
+
+| API error cases | 10 | 1 |
+
+| Average latency (seconds) | 6.779 | 22.045 |
+
+| Token usage coverage | 0/25 | 24/25 |
+
+
+
+After further improvements, targeted local regression tests
+
+for intents 22 and 23 both passed without observed violations.
+
+
+
+The full 25-case follow-up score remains 72%.
+
+Some unsuccessful intents involve unavailable dataset entries.
+
+Complete cost estimation remains unavailable because one case
+
+lacked usage data.
+
+
+
+Evaluation evidence:
+
+\- \[Baseline report](evals/evaluation\_summary.json)
+
+\- \[Cloud follow-up report](evals/followup\_summary.json)
+
