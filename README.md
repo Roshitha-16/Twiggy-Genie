@@ -154,3 +154,18 @@ Evaluation evidence:
 
 \- \[Cloud follow-up report](evals/followup\_summary.json)
 
+
+
+## Evaluator Access and AI Usage
+
+Demo access: click Try Demo. See .env.example for configuration.
+
+POST https://twiggy-genie-pqxv.onrender.com/api/eval/token
+
+Example profile: {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500}
+
+Use the returned token as the Bearer token at https://twiggy-genie-pqxv.onrender.com/mcp.
+
+AI usage: ChatGPT assisted with code generation, debugging, testing and documentation. I configured, deployed and tested the application.
+
+Limitations: 72% full cloud evaluation success; complete cost unavailable; free-tier cold starts; temporary SQLite storage; true streaming and persistent preference memory not implemented.
