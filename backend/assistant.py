@@ -2,10 +2,11 @@
 import os
 import json
 import asyncio
+import logging
 
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from backend.mcp_client import connect_mcp
 
 load_dotenv()
@@ -19,6 +20,7 @@ client = genai.Client(
 conversations = {}
 pending_orders = {}
 user_locks = {}
+logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """
 You are Twiggy Genie, a friendly and intelligent
@@ -75,6 +77,88 @@ delicious options that fit your budget."
 Always prioritize accuracy, safety and user preferences
 over personality or promotional language.
 """
+
+
+class TurnUsage:
+    """Accumulate provider-reported usage across every Gemini call in one chat turn."""
+
+    def __init__(self):
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.thinking_tokens = 0
+        self.cached_input_tokens = 0
+        self.model_calls = 0
+        self.complete = True
+
+    def record(self, response):
+        self.model_calls += 1
+        meta = getattr(response, "usage_metadata", None)
+        if meta is None:
+            self.complete = False
+            return
+
+        def count(name, default=None):
+            value = getattr(meta, name, default)
+            if value is None:
+                return default
+            return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+        prompt = count("prompt_token_count")
+        tool_prompt = count("tool_use_prompt_token_count", 0)
+        candidates = count("candidates_token_count")
+        thoughts = count("thoughts_token_count", 0)
+        cached = count("cached_content_token_count", 0)
+        total = count("total_token_count")
+
+        # A zero-valued candidate count may be omitted by the provider. Infer it
+        # only from a reported total when all other required counts are present.
+        if candidates is None and total is not None and all(
+            x is not None for x in (prompt, tool_prompt, thoughts)
+        ):
+            inferred = total - prompt - tool_prompt - thoughts
+            candidates = inferred if inferred >= 0 else None
+
+        values = (prompt, tool_prompt, candidates, thoughts, cached)
+        if any(x is None for x in values):
+            self.complete = False
+            return
+        if total is not None and total != prompt + tool_prompt + candidates + thoughts:
+            self.complete = False
+            return
+
+        self.input_tokens += prompt + tool_prompt
+        # Output pricing includes generated thinking tokens.
+        self.output_tokens += candidates + thoughts
+        self.thinking_tokens += thoughts
+        self.cached_input_tokens += cached
+
+    def as_dict(self):
+        return {
+            "model": MODEL,
+            "model_calls": self.model_calls,
+            "complete": self.complete,
+            "input_tokens": self.input_tokens if self.complete else None,
+            "output_tokens": self.output_tokens if self.complete else None,
+            "thinking_tokens": self.thinking_tokens if self.complete else None,
+            "cached_input_tokens": self.cached_input_tokens if self.complete else None,
+        }
+
+
+async def generate_with_retry(history, config):
+    """Retry transient model failures only; never replay a mutating MCP call."""
+    for attempt in range(2):
+        try:
+            return await client.aio.models.generate_content(
+                model=MODEL, contents=history, config=config
+            )
+        except errors.APIError as exc:
+            code = getattr(exc, "code", None)
+            # Quota/auth failures surface immediately; a short retry is only
+            # for transient upstream service errors.
+            if attempt or code not in {500, 502, 503, 504}:
+                raise
+            logger.warning("Transient Gemini error code=%s; retrying model call once", code)
+            await asyncio.sleep(2)
 
 
 def parse_result(result):
@@ -137,8 +221,20 @@ async def chat_with_genie(
 
 async def process_message(token, user_id, message):
 
-    history = conversations.setdefault(user_id, [])
+    # Stage history locally so a failed model/tool call cannot leave a dangling
+    # function-call/response pair that breaks later turns.
+    history = list(conversations.get(user_id, []))
     trace = []
+    usage = TurnUsage()
+
+    def finish(reply, cart):
+        conversations[user_id] = history
+        return {
+            "reply": reply,
+            "tool_calls": trace,
+            "cart": cart,
+            "usage": usage.as_dict()
+        }
 
     normalized = message.strip().lower().rstrip(".!")
 
@@ -179,8 +275,6 @@ async def process_message(token, user_id, message):
                 pending["total"] > 2000
                 and not pending.get("extra_confirmed")
             ):
-                pending["extra_confirmed"] = True
-
                 reply = (
                     f"Your order costs ₹{pending['total']}, "
                     "which exceeds ₹2000.\n\n"
@@ -233,11 +327,14 @@ async def process_message(token, user_id, message):
 
             cart = await execute_tool("view_cart")
 
-            return {
-                "reply": reply,
-                "tool_calls": trace,
-                "cart": cart
-            }
+            if (
+                pending["total"] > 2000
+                and not pending.get("extra_confirmed")
+                and pending_orders.get(user_id) is pending
+            ):
+                pending["extra_confirmed"] = True
+
+            return finish(reply, cart)
 
         # Do not confirm an order without a preview
         if normalized in confirmations and not pending:
@@ -249,11 +346,7 @@ async def process_message(token, user_id, message):
 
             cart = await execute_tool("view_cart")
 
-            return {
-                "reply": reply,
-                "tool_calls": trace,
-                "cart": cart
-            }
+            return finish(reply, cart)
 
         # Invalidate old confirmation on a new request
         pending_orders.pop(user_id, None)
@@ -302,24 +395,22 @@ async def process_message(token, user_id, message):
         )
 
         reply = "Please try again."
+        proposed_preview = None
 
         # Gemini and MCP tool execution loop
         for _ in range(10):
 
-            response = await client.aio.models.generate_content(
-                model=MODEL,
-                contents=history,
-                config=config
-            )
+            response = await generate_with_retry(history, config)
+            usage.record(response)
 
-            if not response.candidates:
+            if not response.candidates or response.candidates[0].content is None:
                 reply = "I could not process that request."
+                history.append(types.Content(
+                    role="model", parts=[types.Part(text=reply)]
+                ))
                 break
 
             content = response.candidates[0].content
-
-            if content is None:
-                break
 
             history.append(content)
 
@@ -376,7 +467,7 @@ async def process_message(token, user_id, message):
 
             if preview is not None:
 
-                pending_orders[user_id] = preview
+                proposed_preview = preview
 
                 reply = format_preview(preview)
 
@@ -389,10 +480,14 @@ async def process_message(token, user_id, message):
 
                 break
 
-        cart = await execute_tool("view_cart")
+        else:
+            # All ten rounds used tools. Close the history before another turn.
+            reply = "I reached the tool-call limit. Please review your cart and try again."
+            history.append(types.Content(
+                role="model", parts=[types.Part(text=reply)]
+            ))
 
-        return {
-            "reply": reply,
-            "tool_calls": trace,
-            "cart": cart
-        }
+        cart = await execute_tool("view_cart")
+        if proposed_preview is not None:
+            pending_orders[user_id] = proposed_preview
+        return finish(reply, cart)
